@@ -1,7 +1,7 @@
 // CL0N3 core tests: plan, key/velocity zones, cleaning a take, loop finding, instrument files.
 #include "Export.h"
 #include "Plan.h"
-#include "Process.h"
+#include "Cleanup.h"
 
 #include <cmath>
 #include <cstdio>

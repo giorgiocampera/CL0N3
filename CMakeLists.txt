@@ -21,7 +21,7 @@ set (CMAKE_CXX_STANDARD_REQUIRED ON)
 # ---------------------------------------------------------------------------
 # Core: plain C++, no JUCE. Take plan, cleaning and looping, instrument files.
 # ---------------------------------------------------------------------------
-add_library (cl0n3_core STATIC core/Plan.cpp core/Process.cpp core/Export.cpp)
+add_library (cl0n3_core STATIC core/Plan.cpp core/Cleanup.cpp core/Export.cpp)
 target_include_directories (cl0n3_core PUBLIC core)
 set_target_properties (cl0n3_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

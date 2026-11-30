@@ -58,7 +58,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2022   # JUCE 8.0.10 does not build with the Visual Studio 2026 of windows-latest
+          - os: windows-latest
             name: Windows
           - os: macos-latest
             name: macOS

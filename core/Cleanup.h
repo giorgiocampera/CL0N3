@@ -1,5 +1,5 @@
 #pragma once
-// CL0N3 · turning a raw recording into a clean sample.
+// CL0N3 · cleaning a take: turning a raw recording into a clean sample.
 // Each take is recorded from a little before the note-on to the end of its tail. Here it is
 // cleaned: DC offset off, cut to the first sound (latency of MIDI, synth and interface gone),
 // tail cut where it drops into the noise, short fade at the end, and, if wanted, a seamless
