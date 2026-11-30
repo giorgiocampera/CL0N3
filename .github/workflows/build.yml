@@ -6,11 +6,15 @@ name: Build
 # Releases happen by themselves: when main gets a version (VERSION) that has no release yet, the downloads
 # are published as release v<version> with the notes from CHANGES.md and announced in Discord.
 # Pull requests only build and test, they never publish.
+#
+# macOS runners are scarce, so the Mac is built only for a release, when started by hand, and for a pull
+# request with the label "mac" (once, just before merging). Windows, Linux and the tests run every time.
 
 on:
   push:
     branches: [ main ]
   pull_request:
+    types: [ opened, synchronize, reopened, labeled ]
   workflow_dispatch:
 
 jobs:
@@ -19,6 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       release: ${{ steps.v.outputs.release }}
+      matrix: ${{ steps.v.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
       - id: v
@@ -31,6 +36,13 @@ jobs:
             if [ -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then RELEASE=true; fi
           fi
           echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          MAC=false
+          if [ "$RELEASE" = true ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then MAC=true; fi
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ contains(github.event.pull_request.labels.*.name, 'mac') }}" = "true" ]; then MAC=true; fi
+          M='{"os":"windows-latest","name":"Windows"},{"os":"ubuntu-22.04","name":"Linux"}'
+          if [ "$MAC" = true ]; then M="$M"',{"os":"macos-latest","name":"macOS"}'; fi
+          echo "matrix=[$M]" >> "$GITHUB_OUTPUT"
+          echo "Mac build: $MAC"
           echo "Version $VERSION, release: $RELEASE"
           grep -q "^## $VERSION\$" CHANGES.md || { echo "CHANGES.md has no '## $VERSION' section"; exit 1; }
 
@@ -57,13 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            name: Windows
-          - os: macos-latest
-            name: macOS
-          - os: ubuntu-22.04
-            name: Linux
+        include: ${{ fromJSON(needs.version.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.name }}
     timeout-minutes: 90
