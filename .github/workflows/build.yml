@@ -1,0 +1,227 @@
+name: Build
+
+# Builds CL0N3 for Windows (VST3), macOS (VST3, AU, app; Apple Silicon + Intel, as .pkg installer and .zip)
+# and Linux (VST3, LV2, app) on every push and pull request, and runs the tests.
+#
+# Releases happen by themselves: when main gets a version (VERSION) that has no release yet, the downloads
+# are published as release v<version> with the notes from CHANGES.md and announced in Discord.
+# Pull requests only build and test, they never publish.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        shell: bash
+        run: |
+          VERSION=$(head -n1 VERSION | tr -d '[:space:]')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          RELEASE=false
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            if [ -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then RELEASE=true; fi
+          fi
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION, release: $RELEASE"
+          grep -q "^## $VERSION\$" CHANGES.md || { echo "CHANGES.md has no '## $VERSION' section"; exit 1; }
+
+  # Core tests and a whole sampling session against a simulated synth (test build, Linux).
+  tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev xvfb \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev
+      - name: Build (test build)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCL0N3_SELFTEST=ON
+          cmake --build build --config Release --parallel 4 --target CoreTests ProcessorTest
+      - name: Tests
+        run: xvfb-run -a ctest --test-dir build -C Release --output-on-failure
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+          - os: ubuntu-22.04
+            name: Linux
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype6-dev libfontconfig1-dev xvfb \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            cmake -S . -B build -A x64
+          else
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          fi
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Core tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: pluginval (Windows)
+        # The VST3 checked as a host would: loading, parameters, state, editor, buffer sizes (strictness 8).
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval
+          $p = Start-Process -FilePath pluginval/pluginval.exe -ArgumentList '--strictness-level','8','--timeout-ms','600000','--output-dir','pluginval-log','--validate','"build/CL0N3_artefacts/Release/VST3/CL0N3.vst3"' -Wait -PassThru -NoNewWindow
+          Get-ChildItem pluginval-log -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName | Select-Object -Last 60 }
+          if ($p.ExitCode -ne 0) { throw "pluginval failed ($($p.ExitCode))" }
+
+      - name: pluginval (Linux)
+        # Same check on Linux; one retry, because headless X11 hosts crash now and then for reasons outside the plugin.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          curl -fsSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+          unzip -q pluginval.zip -d pluginval
+          run() { xvfb-run -a ./pluginval/pluginval --strictness-level 8 --timeout-ms 600000 --validate build/CL0N3_artefacts/Release/VST3/CL0N3.vst3; }
+          run || { echo "Retrying once"; run; }
+
+      - name: auval (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/CL0N3_artefacts/Release/AU/CL0N3.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aumf Cl0n Swtd
+
+      - name: Package
+        shell: bash
+        run: |
+          VERSION="${{ needs.version.outputs.version }}"
+          A=build/CL0N3_artefacts/Release
+          mkdir -p dist pkg/CL0N3
+          cp README.md "pkg/CL0N3/README.txt"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            # Ad-hoc signatures: without them macOS 15 on Apple Silicon says the plugins are "damaged".
+            for b in "$A/VST3/CL0N3.vst3" "$A/AU/CL0N3.component" "$A/Standalone/CL0N3.app"; do codesign --force --deep --sign - "$b"; done
+            lipo -info "$A/VST3/CL0N3.vst3/Contents/MacOS/CL0N3"
+
+            # Installer: everything into place, no Terminal step for the user.
+            ROOT=pkgroot
+            mkdir -p "$ROOT/Library/Audio/Plug-Ins/VST3" "$ROOT/Library/Audio/Plug-Ins/Components" "$ROOT/Applications"
+            cp -R "$A/VST3/CL0N3.vst3" "$ROOT/Library/Audio/Plug-Ins/VST3/"
+            cp -R "$A/AU/CL0N3.component" "$ROOT/Library/Audio/Plug-Ins/Components/"
+            cp -R "$A/Standalone/CL0N3.app" "$ROOT/Applications/"
+            pkgbuild --analyze --root "$ROOT" components.plist
+            # Install to the fixed places, also when an older copy sits somewhere else.
+            for i in 0 1 2 3 4 5; do /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" components.plist 2>/dev/null || true; done
+            pkgbuild --root "$ROOT" --component-plist components.plist \
+                     --identifier com.swtdaudio.cl0n3 --version "$VERSION" --install-location / "dist/CL0N3-$VERSION-macOS.pkg"
+
+            cp -R "$A/VST3/CL0N3.vst3" "$A/AU/CL0N3.component" "$A/Standalone/CL0N3.app" pkg/CL0N3/
+            ditto -c -k --sequesterRsrc --keepParent pkg/CL0N3 "dist/CL0N3-$VERSION-macOS.zip"
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            # VST3 only (no .exe in Windows downloads).
+            cp -R "$A/VST3/CL0N3.vst3" pkg/CL0N3/
+            (cd pkg && 7z a "../dist/CL0N3-$VERSION-Windows.zip" "CL0N3" > /dev/null)
+          else
+            cp -R "$A/VST3/CL0N3.vst3" "$A/LV2/CL0N3.lv2" pkg/CL0N3/
+            cp "$A/Standalone/CL0N3" pkg/CL0N3/
+            chmod +x pkg/CL0N3/CL0N3
+            tar -C pkg -czf "dist/CL0N3-$VERSION-Linux-x64.tar.gz" CL0N3
+          fi
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CL0N3-${{ matrix.name }}
+          path: dist/*
+
+  release:
+    needs: [ version, tests, build ]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_CL0N3 }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Release notes
+        shell: bash
+        run: |
+          awk -v v="## $VERSION" '$0==v{on=1; next} /^## /{on=0} on' CHANGES.md | sed '/^[[:space:]]*$/d' > new.txt
+          {
+            echo "**CL0N3 plays every note of your hardware synth, records it and turns it into a sample instrument: SFZ, Decent Sampler, MPC keygroup, Digitakt.** Free, offline, no account."
+            echo
+            echo "## New in $VERSION"
+            echo
+            cat new.txt
+            echo
+            echo "## Install"
+            echo
+            echo "- **macOS:** open the \`.pkg\`. When macOS says it cannot check it: *System Settings → Privacy & Security* → *Open Anyway*. Installs VST3, AU and the app."
+            echo "- **Windows:** unzip, \`CL0N3.vst3\` to \`C:\\Program Files\\Common Files\\VST3\\\`."
+            echo "- **Linux:** unpack; VST3 to \`~/.vst3\`, LV2 to \`~/.lv2\`, or run the app \`CL0N3\`."
+            echo "- Or with one click in [P0RT4L](https://swtdr34mz-afk.github.io/#p0rt4l)."
+            echo
+            echo "Bugs and ideas: [Discord](https://discord.gg/38wPnGZb7) · Support: [Ko-fi](https://ko-fi.com/swtdr34mz)"
+          } > RELEASE_BODY.md
+          cat RELEASE_BODY.md
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: CL0N3 ${{ needs.version.outputs.version }}
+          body_path: RELEASE_BODY.md
+          files: dist/*
+
+      # Announce in Discord: one line what it is, what's new, the download link.
+      # Needs the repository secret DISCORD_WEBHOOK_CL0N3 (a webhook of the channel). Skipped without it.
+      - name: Discord announcement
+        if: env.WEBHOOK != ''
+        shell: bash
+        run: |
+          MSG=$(printf '**CL0N3 %s is out** – your hardware synth as a sample instrument (SFZ, Decent Sampler, MPC, Digitakt).\n\n%s\n\n**Download:** https://github.com/%s/releases/tag/v%s' \
+                "$VERSION" "$(cat new.txt)" "$GITHUB_REPOSITORY" "$VERSION")
+          MSG=$(printf '%s' "$MSG" | head -c 1990)
+          jq -n --arg c "$MSG" '{content: $c, username: "CL0N3", allowed_mentions: {parse: []}}' > payload.json
+          curl -fsS -H "Content-Type: application/json" -d @payload.json "$WEBHOOK"
