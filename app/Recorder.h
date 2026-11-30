@@ -46,7 +46,7 @@ namespace cl0n3
         bool program = false;
         int bankMsb = -1, bankLsb = -1, programNumber = 0;   // 0..127
         bool measureNoise = true;
-        float knownNoiseDb = -90.0f;
+        float knownNoiseDb = -120.0f;   // until measured
         bool toHost = false;          // MIDI goes out of the plugin (DAW routing) instead of a port
         bool stereo = true;
     };
@@ -114,7 +114,7 @@ namespace cl0n3
 
         std::atomic<int> phaseNow { (int) Phase::idle }, listPos { 0 }, recorded { 0 };
         std::atomic<bool> stopRequest { false };
-        std::atomic<float> peakHold { 0.0f }, noiseFloor { -90.0f }, progress { 0.0f };
+        std::atomic<float> peakHold { 0.0f }, noiseFloor { -120.0f }, progress { 0.0f };
 
         // Audio-thread state.
         int phaseSamples = 0, writeSlot = -1, writePos = 0, noteOnAt = 0, noteOffAt = 0;

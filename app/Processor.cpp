@@ -61,8 +61,74 @@ namespace cl0n3
         startTimerHz (10);
     }
 
+   #if CL0N3_SELFTEST
+    struct Processor::Demo : juce::HighResolutionTimer
+    {
+        explicit Demo (Processor& p) : proc (p) { buf.setSize (2, block); }
+        ~Demo() override { stopTimer(); }
+        void hiResTimerCallback() override
+        {
+            render();
+            midi.clear();
+            proc.processBlock (buf, midi);
+            for (const auto m : midi)
+            {
+                const auto msg = m.getMessage();
+                if (msg.isNoteOn()) { pending = msg.getNoteNumber(); pendingVel = msg.getFloatVelocity(); wait = 300; }
+                else if (msg.isNoteOff() && msg.getNoteNumber() == note) held = false;
+                else if (msg.isAllNotesOff()) held = false;
+            }
+        }
+        void render()
+        {
+            for (int i = 0; i < block; ++i)
+            {
+                if (pending >= 0 && --wait <= 0) { note = pending; vel = pendingVel; held = true; pending = -1; }
+                float s = 0.0f;
+                if (note >= 0)
+                {
+                    env = held ? juce::jmin (1.0f, env + 1.0f / (0.03f * 48000.0f)) : env * std::exp (-1.0f / (0.09f * 48000.0f));
+                    const float f = 440.0f * std::pow (2.0f, (float) (note - 69) / 12.0f);
+                    for (int v = 0; v < 3; ++v)
+                    {
+                        ph[v] += f * (1.0f + 0.004f * (float) (v - 1)) / 48000.0f;
+                        if (ph[v] >= 1.0f) ph[v] -= 1.0f;
+                        s += (2.0f * ph[v] - 1.0f) * 0.33f;
+                    }
+                    lp += (s - lp) * (0.05f + 0.25f * vel);   // brighter when louder
+                    s = lp * env * (0.15f + 0.45f * vel);
+                    if (! held && env < 1.0e-5f) note = -1;
+                }
+                const float n = (rnd.nextFloat() - 0.5f) * 3.0e-4f;
+                buf.setSample (0, i, s + n);
+                buf.setSample (1, i, s * 0.97f + n);
+            }
+        }
+        Processor& proc;
+        static constexpr int block = 480;
+        juce::AudioBuffer<float> buf;
+        juce::MidiBuffer midi;
+        juce::Random rnd { 7 };
+        int note = -1, pending = -1, wait = 0;
+        float vel = 0.0f, pendingVel = 0.0f, env = 0.0f, lp = 0.0f;
+        float ph[3] {};
+        bool held = false;
+    };
+
+    void Processor::startDemo()
+    {
+        prepareToPlay (48000.0, Demo::block);
+        useHostMidi();
+        demo = std::make_unique<Demo> (*this);
+        demo->startTimer (10);
+    }
+   #endif
+
     Processor::~Processor()
     {
+       #if CL0N3_SELFTEST
+        demo = nullptr;
+       #endif
         stopTimer();
         recorder.stop();
     }

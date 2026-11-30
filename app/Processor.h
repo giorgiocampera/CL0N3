@@ -77,6 +77,11 @@ namespace cl0n3
         std::vector<link::RigDevice> rig() const { return link::readRig (swtdFolder()); }
         juce::String patchNameFromLibrarian() const;
 
+       #if CL0N3_SELFTEST
+        // Test builds: a simulated synth answers the plugin's MIDI, driven by a timer (no audio device needed).
+        void startDemo();
+       #endif
+
         // UI size kept in the project (and as the default for new windows, see Editor).
         double uiScale = 0.0;
 
@@ -97,6 +102,11 @@ namespace cl0n3
         bool autoBuildPending = false;
         int testNoteOffIn = 0;
         Setup runSetup;
+
+       #if CL0N3_SELFTEST
+        struct Demo;
+        std::unique_ptr<Demo> demo;
+       #endif
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Processor)
     };

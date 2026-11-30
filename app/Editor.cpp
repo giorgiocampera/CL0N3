@@ -214,6 +214,39 @@ namespace cl0n3
                 message = {};
             }
         }
+        // Test builds: the film for the homepage. A simulated synth answers; the window records itself.
+        void film (int frame, int fps)
+        {
+            const double t = frame / (double) fps;
+            auto at = [&] (double s) { return frame == (int) std::lround (s * fps); };
+            if (frame == 0)
+            {
+                filmMode = true;
+                proc.setText ("folder", juce::SystemStats::getEnvironmentVariable ("CL0N3_FILM_FOLDER", "/tmp/cl0n3-film"));
+                for (auto kv : { std::pair<const char*, float> { "lowNote", 48 }, { "highNote", 72 }, { "step", 4 }, { "layers", 3 }, { "minVel", 48 },
+                                 { "hold", 0.45f }, { "release", 0.45f }, { "gap", 0.05f }, { "channel", 3 }, { "loop", 1 }, { "rr", 1 } })
+                    setParam (kv.first, kv.second);
+                proc.setFlag ("mpc", true);
+                proc.startDemo();
+                refresh (true);
+                midiOut.setText ("Juno-106  (USB MIDI 1)", juce::dontSendNotification);
+            }
+            if (at (0.5)) synthEd.setText ("Juno-106", true);
+            if (at (1.0)) patchEd.setText ("Warm Pad", true);
+            if (at (1.4)) midiOut.setText ("Juno-106  (USB MIDI 1)", juce::dontSendNotification);
+            if (at (1.8)) startStop();
+            if (t > 2.0 && ! proc.running() && ! proc.session().isBuilding() && proc.session().buildCount() > 0 && filmSelectAt < 0)
+                filmSelectAt = frame + fps / 2;
+            if (frame == filmSelectAt)
+            {
+                const TakeKey k { 60, 95, 0 };
+                grid.onSelect (k);
+                const auto all = plannedTakes (proc.setup().plan);
+                for (int i = 0; i < (int) all.size(); ++i)
+                    if (all[(size_t) i].note == 60 && all[(size_t) i].velocity == 88) { selected = { 60, 88, 0 }; grid.selected = i; showSelected(); }
+            }
+        }
+        int filmSelectAt = -1;
        #endif
 
         // ---- Section zoom: the four panels, zoomed by clicking their names.
@@ -331,7 +364,7 @@ namespace cl0n3
                 g.setColour (col::textMuted);
                 juce::String s;
                 if (! proc.hasAudioInput()) { s = "no signal yet"; g.setColour (col::warn); }
-                else if (seenNoise) s = "noise floor " + juce::String (proc.rec().noiseDb(), 1) + " dB";
+                else if (seenNoise && proc.rec().noiseDb() > -119.0f) s = "noise floor " + juce::String (proc.rec().noiseDb(), 1) + " dB";
                 g.drawText (s, inputLabel, juce::Justification::centredRight);
             }
 
@@ -692,7 +725,7 @@ namespace cl0n3
         {
             plannedCount = (int) plannedTakes (s.plan).size();
             missingCount = (int) proc.session().missingTakes (s).size();
-            if (proc.isStandalone() || ! proc.toHost()) refreshDevices();
+            if ((proc.isStandalone() || ! proc.toHost()) && ! filmMode) refreshDevices();
         }
 
         void updateStatus (const Setup& s, const std::map<TakeKey, TakeStatus>& st)
@@ -778,7 +811,7 @@ namespace cl0n3
         juce::Colour statusColour = col::text;
         float progress = 0.0f, pulse = 0.0f;
         int lastHandled = -1, lastBuilt = -1, slowTick = 0, missingCount = 0, plannedCount = 0;
-        bool seenNoise = true, hasSelection = false;
+        bool seenNoise = true, hasSelection = false, filmMode = false;
         TakeKey selected;
     };
 
@@ -856,9 +889,36 @@ namespace cl0n3
         // Test builds: write snapshots (whole window, then every section zoomed) and quit.
         static int ticks = 0;
         const auto snap = juce::SystemStats::getEnvironmentVariable ("CL0N3_SNAP", {});
-        if (snap.isEmpty()) return;
+        if (snap.isEmpty() && juce::SystemStats::getEnvironmentVariable ("CL0N3_FILM", {}).isEmpty()) return;
         ++ticks;
         content->selftest (ticks);
+        if (auto film = juce::SystemStats::getEnvironmentVariable ("CL0N3_FILM", {}); film.isNotEmpty())
+        {
+            // Frames go straight into ffmpeg; the film ends 3 s after the instrument is built.
+            static FILE* pipe = nullptr;
+            static int frame = 0, endAt = -1;
+            constexpr int fps = 20;
+            const int w = 1280, h = 854;
+            if (pipe == nullptr)
+                pipe = popen (("ffmpeg -y -loglevel error -f rawvideo -pix_fmt bgra -s " + juce::String (w) + "x" + juce::String (h)
+                               + " -r " + juce::String (fps) + " -i - -c:v libx264 -preset veryfast -crf 26 -pix_fmt yuv420p -movflags +faststart \"" + film + "\"").toRawUTF8(), "w");
+            content->film (frame, fps);
+            auto img = createComponentSnapshot (getLocalBounds(), true, (float) w / (float) getWidth()).rescaled (w, h).convertedToFormat (juce::Image::ARGB);
+            juce::Image::BitmapData bd (img, juce::Image::BitmapData::readOnly);
+            for (int y = 0; y < h; ++y) fwrite (bd.getLinePointer (y), 4, (size_t) w, pipe);
+            if (endAt < 0 && content->filmSelectAt >= 0) endAt = content->filmSelectAt + fps * 3;
+            if (frame == endAt || frame > fps * 60)
+            {
+                juce::PNGImageFormat png;
+                juce::FileOutputStream out (juce::File (film).withFileExtension (".png"));
+                out.setPosition (0); out.truncate();
+                png.writeImageToStream (createComponentSnapshot (getLocalBounds(), true, (float) w / (float) getWidth()).rescaled (w, h), out);
+                pclose (pipe);
+                if (auto* app = juce::JUCEApplicationBase::getInstance()) app->systemRequestedQuit();
+            }
+            ++frame;
+            return;
+        }
         const int nSections = (int) content->sections().size();
         auto write = [this] (const juce::File& f)
         {
