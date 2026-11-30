@@ -1,0 +1,9 @@
+build/
+build-*/
+dist/
+pkg/
+.DS_Store
+*.user
+.vs/
+.idea/
+JUCE/
