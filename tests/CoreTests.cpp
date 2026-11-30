@@ -36,7 +36,8 @@ static Channels fakeNote (double sr, double latency, double hold, double release
             if (i >= off) env *= (float) std::exp (-(i - off) / sr * 6.9 / std::max (0.01, release));   // -60 dB after `release`
         }
         ph += freq / sr;
-        const float tone = (float) (std::sin (2.0 * M_PI * ph) * 0.7 + std::sin (4.0 * M_PI * ph) * 0.2);
+        constexpr double pi = 3.14159265358979323846;
+        const float tone = (float) (std::sin (2.0 * pi * ph) * 0.7 + std::sin (4.0 * pi * ph) * 0.2);
         const float s = tone * env * level + nd (rng) * noise;
         a[0][(size_t) i] = s;
         a[1][(size_t) i] = s * 0.9f;
