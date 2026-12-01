@@ -16,7 +16,17 @@ on:
   pull_request:
     types: [ opened, synchronize, reopened, labeled ]
   workflow_dispatch:
-
+    inputs:
+      mac_runner:
+        description: the Mac to build on
+        default: macos-latest
+      only_mac:
+        description: build the Mac alone (the fallback)
+        type: boolean
+        default: false
+      release_tag:
+        description: put the downloads into this release (e.g. v1.0.0)
+        default: ''
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -40,7 +50,9 @@ jobs:
           if [ "$RELEASE" = true ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then MAC=true; fi
           if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ contains(github.event.pull_request.labels.*.name, 'mac') }}" = "true" ]; then MAC=true; fi
           M='{"os":"windows-latest","name":"Windows"},{"os":"ubuntu-22.04","name":"Linux"}'
-          if [ "$MAC" = true ]; then M="$M"',{"os":"macos-latest","name":"macOS"}'; fi
+          MR="${{ inputs.mac_runner || 'macos-latest' }}"
+          if [ "$MAC" = true ]; then M="$M"',{"os":"'"$MR"'","name":"macOS"}'; fi
+          if [ "${{ inputs.only_mac }}" = true ]; then M='{"os":"'"$MR"'","name":"macOS"}'; fi
           echo "matrix=[$M]" >> "$GITHUB_OUTPUT"
           echo "Mac build: $MAC"
           echo "Version $VERSION, release: $RELEASE"
@@ -174,9 +186,17 @@ jobs:
           name: CL0N3-${{ matrix.name }}
           path: dist/*
 
+      # (a manual run with release_tag - the Mac fallback: its download into that release)
+      - name: into the release
+        if: inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          files: dist/*
+
   release:
     needs: [ version, tests, build ]
-    if: needs.version.outputs.release == 'true'
+    if: ${{ always() && needs.version.outputs.release == 'true' && needs.tests.result == 'success' && needs.build.result != 'skipped' && needs.build.result != 'cancelled' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -189,6 +209,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Windows and Linux built (the Mac may follow)
+        shell: bash
+        run: |
+          ls dist
+          ls dist | grep -qi windows || { echo "no Windows download"; exit 1; }
+          ls dist | grep -qi linux || { echo "no Linux download"; exit 1; }
 
       - name: Release notes
         shell: bash
@@ -231,3 +257,25 @@ jobs:
           MSG=$(printf '%s' "$MSG" | head -c 1990)
           jq -n --arg c "$MSG" '{content: $c, username: "CL0N3", allowed_mentions: {parse: []}}' > payload.json
           curl -fsS -H "Content-Type: application/json" -d @payload.json "$WEBHOOK"
+
+  # a release whose Mac build never got a Mac (GitHub's Macs of that kind all busy): the Mac again, on an Intel Mac,
+  # into the same release
+  mac-fallback:
+    needs: [version, build, release]
+    if: ${{ always() && needs.release.result == 'success' && !inputs.only_mac }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.version.outputs.version }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          r=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=50" --jq '[.jobs[] | select(.name | test("macOS")) | .conclusion] | first // ""')
+          echo "the Mac build: ${r:-none}"
+          [ "$r" = success ] && exit 0
+          gh workflow run build.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH" -f mac_runner=macos-15-intel -f only_mac=true -f release_tag="$TAG"
+          echo "the Mac again on macos-15-intel, into $TAG"
