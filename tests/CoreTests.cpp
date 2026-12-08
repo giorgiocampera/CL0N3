@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <random>
 #include <string>
+#include <tuple>
 
 using namespace cl0n3;
 
@@ -189,6 +190,58 @@ int main()
         CHECK (! contains (xpm, "_rr2"));
         CHECK (contains (xpm, "<RootNote>49</RootNote>"));
         CHECK (contains (xpm, "<VelEnd>64</VelEnd>"));
+    }
+
+    // ---- Korg KSF / KMP --------------------------------------------------------------------------------
+    {
+        auto be32 = [] (const std::string& s, size_t at) {
+            return ((unsigned) (unsigned char) s[at] << 24) | ((unsigned) (unsigned char) s[at + 1] << 16)
+                 | ((unsigned) (unsigned char) s[at + 2] << 8) | (unsigned) (unsigned char) s[at + 3];
+        };
+        // chunk walk: returns { id, offset of data, size } for the k-th chunk
+        auto chunkAt = [&] (const std::string& f, int k) {
+            size_t p = 0;
+            for (int i = 0; i < k; ++i) p += 8 + be32 (f, p + 4);
+            return std::make_tuple (f.substr (p, 4), p + 8, (size_t) be32 (f, p + 4));
+        };
+
+        KsfSample ks;
+        ks.name = "Juno-106 Warm Pad C3";
+        ks.sampleRate = 44100;
+        ks.number = 7;
+        for (int i = 0; i < 1000; ++i) ks.pcm.push_back ((short) (i * 30 - 15000));
+        auto plain = writeKsf (ks);
+        auto [id0, o0, s0] = chunkAt (plain, 0);
+        CHECK (id0 == "SMP1" && s0 == 32);
+        CHECK (std::get<0> (chunkAt (plain, 1)) == "SNO1" && std::get<0> (chunkAt (plain, 2)) == "NAME" && std::get<0> (chunkAt (plain, 3)) == "SMD1");
+        CHECK (plain.substr (o0, 16) == "Juno-106 Warm -L");   // 14 characters + "-L"
+        CHECK (be32 (plain, o0 + 24) == 0 && be32 (plain, o0 + 28) == 999);   // no loop: loop end = last sample
+        auto [id3, o3, s3] = chunkAt (plain, 3);
+        CHECK (s3 == 12 + 2000);
+        CHECK (be32 (plain, o3) == 44100 && (unsigned char) plain[o3 + 6] == 1 && (unsigned char) plain[o3 + 7] == 16 && be32 (plain, o3 + 8) == 1000);
+        CHECK ((unsigned char) plain[o3 + 12] == ((unsigned short) -15000 >> 8) && (unsigned char) plain[o3 + 13] == (((unsigned short) -15000) & 0xFF));   // big-endian
+
+        ks.loopStart = 200; ks.loopEnd = 600;
+        auto looped = writeKsf (ks);
+        auto [idl, ol, sl] = chunkAt (looped, 0);
+        CHECK (be32 (looped, ol + 24) == 200 && be32 (looped, ol + 28) == 600);
+        auto [idd, od, sd] = chunkAt (looped, 3);
+        CHECK (be32 (looped, od + 8) == 700);           // loop end + 100 unrolled samples
+        auto sampleAt = [&] (size_t i) { return (short) (((unsigned char) looped[od + 12 + 2 * i] << 8) | (unsigned char) looped[od + 13 + 2 * i]); };
+        CHECK (sampleAt (600) == sampleAt (200));        // the sample at the loop end is the loop start
+        CHECK (sampleAt (650) == sampleAt (250));
+        CHECK (sampleAt (599) == ks.pcm[599]);
+
+        std::vector<KmpZone> zs = { { 48, 53, "MS012000.KSF" }, { 60, 127, "MS012001.KSF" } };
+        auto kmp = writeKmp ("Juno Pad", 12, zs);
+        CHECK (std::get<0> (chunkAt (kmp, 0)) == "MSP1" && std::get<2> (chunkAt (kmp, 0)) == 18);
+        CHECK (std::get<0> (chunkAt (kmp, 1)) == "MNO1" && std::get<0> (chunkAt (kmp, 2)) == "NAME" && std::get<0> (chunkAt (kmp, 3)) == "RLP1");
+        CHECK (std::get<0> (chunkAt (kmp, 4)) == "RLP3" && std::get<2> (chunkAt (kmp, 4)) == 12 && std::get<0> (chunkAt (kmp, 5)) == "RLP2" && std::get<2> (chunkAt (kmp, 5)) == 8);
+        auto [idm, om, sm] = chunkAt (kmp, 0);
+        CHECK ((unsigned char) kmp[om + 16] == 2 && (unsigned char) kmp[om + 17] == 1);
+        auto [idr, orr, sr_] = chunkAt (kmp, 3);
+        CHECK (sr_ == 36 && (unsigned char) kmp[orr] == 48 && (unsigned char) kmp[orr + 1] == 53 && (unsigned char) kmp[orr + 4] == 64);
+        CHECK (kmp.substr (orr + 6, 12) == "MS012000.KSF" && kmp.substr (orr + 18 + 6, 12) == "MS012001.KSF");
     }
 
     if (failures == 0) std::printf ("All CL0N3 core tests passed.\n");

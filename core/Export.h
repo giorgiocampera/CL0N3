@@ -38,5 +38,30 @@ namespace cl0n3
     // MPC: up to 4 velocity layers per keygroup, first round robin only. Samples in the same folder.
     std::string writeMpcKeygroup (const InstrumentInfo&);
 
+    // Korg multisample files (Trinity, Triton, M3, OASYS, Kronos, Nautilus): .KSF = one mono 16-bit sample,
+    // .KMP = the keyboard map that points at the .KSF files. Both are big-endian chunk files. The KMP has no
+    // velocity layers, one sample per key range. Layout on disk (as the Kronos saves it):
+    //     NAME000.KMP   and   NAME000/MS000000.KSF, MS000001.KSF ...
+    struct KsfSample
+    {
+        std::string name;               // shown on the keyboard, 14 characters ("-L" is added)
+        std::vector<short> pcm;         // mono, 16 bit
+        int sampleRate = 48000;
+        int loopStart = -1, loopEnd = -1;   // [start, end): end is the first sample after the loop; -1 = no loop
+        int number = 0;                 // sample number inside the set
+    };
+
+    struct KmpZone
+    {
+        int root = 60;                  // original key
+        int topKey = 127;               // last key of the zone; it starts after the previous zone
+        std::string ksfFile;            // exactly 12 characters: "MS000000.KSF"
+    };
+
+    // A KSF with a loop is cut at the loop end and followed by 100 samples of the loop unrolled, as the Kronos
+    // writes it. Returns the bytes of the file.
+    std::string writeKsf (const KsfSample&);
+    std::string writeKmp (const std::string& name, int number, const std::vector<KmpZone>&);
+
     std::string xmlEscape (const std::string&);
 }

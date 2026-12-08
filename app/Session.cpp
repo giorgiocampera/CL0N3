@@ -1,5 +1,7 @@
 #include "Session.h"
 
+#include <cctype>
+
 #include <set>
 
 namespace cl0n3
@@ -627,6 +629,75 @@ namespace cl0n3
                 if (writeWav (dtDir.getChildFile (name), a, 48000.0, 16)) ++n;
             }
             if (n > 0) made.add ("Digitakt");
+        }
+
+        if (s.kmp)
+        {
+            // Korg multisample for Kronos / Nautilus / Triton / M3: <NAME000>.KMP and a folder <NAME000>/ with its .KSF
+            // samples (mono, 16 bit). One sample per note, the loudest layer; no velocity layers in this format.
+            // The name is 5 letters + 3 digits; the digits come from the instrument's name, so two instruments
+            // copied to the same disk rarely overwrite each other.
+            const auto kmpDir = dir.getChildFile ("Korg KMP");
+            kmpDir.createDirectory();
+            std::string letters;
+            unsigned hash = 2166136261u;
+            for (unsigned char c : stem.toStdString())
+            {
+                if (std::isalnum (c)) letters.push_back ((char) std::toupper (c));
+                hash = (hash ^ c) * 16777619u;
+            }
+            letters = (letters + "XXXXX").substr (0, 5);
+            const int number = (int) (hash % 1000);
+            const juce::String kname = juce::String (letters) + juce::String (number).paddedLeft ('0', 3);
+            const auto setDir = kmpDir.getChildFile (kname);
+            setDir.createDirectory();
+            for (auto& f : setDir.findChildFiles (juce::File::findFiles, false, "*.KSF")) f.deleteFile();
+
+            std::vector<KmpZone> kz;
+            for (auto& zone : zones)
+            {
+                if (kz.size() >= 128) break;
+                auto& vels = byNote[zone.root];
+                const Item* loud = vels.rbegin()->second.front();
+                Channels a;
+                double fsr = sr;
+                if (! readWav (takesDir.getChildFile (loud->key.fileName()), a, fsr)) continue;
+                ps.sampleRate = fsr;
+                const auto r = processTake (a, loud->on, loud->off, ps);
+                const float g = normalizeGain (s.normalize, r.peak, instrumentPeak);
+                for (auto& ch : a) for (auto& x : ch) x *= g;
+                a = toMono (a);
+                int loopStart = r.loopStart, loopEnd = r.loopEnd;
+                int rate = (int) std::lround (fsr);
+                if (fsr > 48000.5)   // the Kronos works at 48 kHz; higher rates are brought down (loop points follow)
+                {
+                    const double f = 48000.0 / fsr;
+                    a = resampleTo48k (a, fsr);
+                    rate = 48000;
+                    if (loopStart >= 0) { loopStart = (int) std::lround (loopStart * f); loopEnd = (int) std::lround (loopEnd * f); }
+                }
+                KsfSample ks;
+                ks.name = (stem.substring (0, 10).trim() + " " + juce::String (zone.root).paddedLeft ('0', 3)).toStdString();
+                ks.sampleRate = rate;
+                ks.number = (int) kz.size();
+                ks.loopStart = loopStart; ks.loopEnd = loopEnd;
+                for (float x : a[0]) ks.pcm.push_back ((short) juce::jlimit (-32768, 32767, (int) std::lround (x * 32767.0f)));
+                const auto bytes = writeKsf (ks);
+                const juce::String fn = "MS" + juce::String (number).paddedLeft ('0', 3) + juce::String ((int) kz.size()).paddedLeft ('0', 3) + ".KSF";
+                if (! setDir.getChildFile (fn).replaceWithData (bytes.data(), bytes.size()))
+                {
+                    setMessage ("Could not write " + fn + ". Is the disk full?");
+                    return;
+                }
+                kz.push_back ({ zone.root, zone.hi, fn.toStdString() });
+            }
+            if (! kz.empty())
+            {
+                std::sort (kz.begin(), kz.end(), [] (const KmpZone& x, const KmpZone& y) { return x.topKey < y.topKey; });
+                kz.back().topKey = 127;
+                const auto bytes = writeKmp (stem.toStdString(), number, kz);
+                if (kmpDir.getChildFile (kname + ".KMP").replaceWithData (bytes.data(), bytes.size())) made.add ("Korg KMP/KSF");
+            }
         }
 
         {

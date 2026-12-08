@@ -91,7 +91,7 @@ namespace cl0n3
             for (auto* s : { &bankMsb, &bankLsb, &program }) addAndMakeVisible (*s);
 
             addAndMakeVisible (meter);
-            for (auto* b : { &monitorBtn, &stereoBtn, &loopBtn, &sfzBtn, &dsBtn, &mpcBtn, &dtBtn })
+            for (auto* b : { &monitorBtn, &stereoBtn, &loopBtn, &sfzBtn, &dsBtn, &mpcBtn, &dtBtn, &kmpBtn })
             {
                 b->getProperties().set ("led", true);
                 b->setClickingTogglesState (false);
@@ -107,10 +107,12 @@ namespace cl0n3
             toggleFlag (dsBtn, "decent", true);
             toggleFlag (mpcBtn, "mpc", false);
             toggleFlag (dtBtn, "digitakt", false);
+            toggleFlag (kmpBtn, "kmp", false);
             sfzBtn.setTooltip ("SFZ: plays in sforzando, Sitala, TAL-Sampler, Bitwig, Logic's Sampler (import) and many more.");
             dsBtn.setTooltip ("Decent Sampler preset (free player) with attack, release, tone and reverb knobs.");
             mpcBtn.setTooltip ("MPC keygroup program (.xpm) with its samples, up to 4 velocity layers.");
             dtBtn.setTooltip ("Digitakt: one 48 kHz 16-bit mono sample per note (loudest layer), ready for Elektron Transfer.");
+            kmpBtn.setTooltip ("Korg KMP/KSF multisample for Kronos, Nautilus, Triton, M3: mono 16-bit, one sample per note (loudest layer), with loop.");
 
             // ---- Sampling
             static const char* noteNames[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
@@ -494,9 +496,10 @@ namespace cl0n3
                 dsBtn.setBounds (x + half + 8, 138, half, 30);
                 mpcBtn.setBounds (x, 174, half, 30);
                 dtBtn.setBounds (x + half + 8, 174, half, 30);
-                normBox.setBounds (x, 238, half, 30);
-                tail.setBounds (x + half + 8, 216, half, 52);
-                loopBtn.setBounds (x, 280, w, 30);
+                kmpBtn.setBounds (x, 210, half, 30);
+                normBox.setBounds (x, 252, half, 30);
+                tail.setBounds (x + half + 8, 230, half, 52);
+                loopBtn.setBounds (x, 292, w, 30);
                 folderBtn.setBounds (x, 342, w, 30);
                 buildBtn.setBounds (x, 386, 212, 38);
                 openBtn.setBounds (x + 220, 386, w - 220, 38);
@@ -795,7 +798,7 @@ namespace cl0n3
         Stepper channel, bankMsb, bankLsb, program, lowNote, highNote, layers, minVel, rr, hold, release, gap, tail;
         juce::TextButton testBtn { "Test note (C3)" }, rigBtn { "From BR41NROD" }, progBtn { "Program change" },
                          monitorBtn { "Monitor" }, stereoBtn { "Stereo" }, loopBtn { "Loop sustain" },
-                         sfzBtn { "SFZ" }, dsBtn { "Decent Sampler" }, mpcBtn { "MPC keygroup" }, dtBtn { "Digitakt" },
+                         sfzBtn { "SFZ" }, dsBtn { "Decent Sampler" }, mpcBtn { "MPC keygroup" }, dtBtn { "Digitakt" }, kmpBtn { "Korg KMP/KSF" },
                          folderBtn, buildBtn { "Build instrument" }, openBtn { "Open folder" }, startBtn { "Start" };
         juce::TextEditor synthEd, patchEd;
         Meter meter;

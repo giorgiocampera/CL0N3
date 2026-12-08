@@ -1,6 +1,7 @@
 #include "Export.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <map>
 #include <set>
@@ -223,5 +224,100 @@ namespace cl0n3
         }
         o << "    </Instruments>\n  </Program>\n</MPCVObject>\n";
         return o.str();
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    namespace
+    {
+        void put32 (std::string& o, std::uint32_t v)
+        {
+            for (int sh = 24; sh >= 0; sh -= 8) o.push_back ((char) ((v >> sh) & 0xFF));
+        }
+
+        // ASCII text of exactly n bytes: padded with spaces, "-L" in the last two (the Kronos marks mono that way).
+        std::string korgText (const std::string& s, size_t n, const char* suffix = "-L")
+        {
+            std::string t;
+            for (char c : s) t.push_back (c >= 32 && c < 127 ? c : '_');
+            const size_t keep = n - std::string (suffix).size();
+            t.resize (std::min (t.size(), keep), ' ');
+            t.append (keep - t.size(), ' ');
+            return t + suffix;
+        }
+
+        std::string korgChunk (const char* id, const std::string& data)
+        {
+            std::string o (id, 4);
+            put32 (o, (std::uint32_t) data.size());
+            return o + data;
+        }
+    }
+
+    std::string writeKsf (const KsfSample& s)
+    {
+        const int n = (int) s.pcm.size();
+        std::vector<short> pcm = s.pcm;
+        int ls = 0, le = std::max (0, n - 1);
+        if (s.loopStart >= 0 && s.loopEnd > s.loopStart && s.loopEnd <= n)
+        {
+            ls = s.loopStart;
+            le = s.loopEnd;
+            const int len = le - ls;
+            pcm.resize ((size_t) le);
+            for (int k = 0; k < 100; ++k) pcm.push_back (s.pcm[(size_t) (ls + k % len)]);
+        }
+
+        std::string smp1 = korgText (s.name, 16);
+        smp1.push_back (0);                 // default bank
+        smp1.append (3, '\0');              // start
+        put32 (smp1, 0);                    // 2nd start
+        put32 (smp1, (std::uint32_t) ls);
+        put32 (smp1, (std::uint32_t) le);
+
+        std::string sno1;
+        put32 (sno1, (std::uint32_t) s.number);
+
+        std::string smd1;
+        put32 (smd1, (std::uint32_t) s.sampleRate);
+        smd1.push_back (0);                 // attributes
+        smd1.push_back (0);                 // loop tune
+        smd1.push_back (1);                 // channels
+        smd1.push_back (16);                // bits
+        put32 (smd1, (std::uint32_t) pcm.size());
+        for (short v : pcm)
+        {
+            smd1.push_back ((char) (((unsigned short) v >> 8) & 0xFF));
+            smd1.push_back ((char) ((unsigned short) v & 0xFF));
+        }
+
+        return korgChunk ("SMP1", smp1) + korgChunk ("SNO1", sno1) + korgChunk ("NAME", korgText (s.name, 24))
+             + korgChunk ("SMD1", smd1);
+    }
+
+    std::string writeKmp (const std::string& name, int number, const std::vector<KmpZone>& zones)
+    {
+        const size_t n = std::min<size_t> (zones.size(), 128);
+        std::string msp1 = korgText (name, 16);
+        msp1.push_back ((char) n);
+        msp1.push_back (1);                 // attributes: no 2nd start
+        std::string mno1;
+        put32 (mno1, (std::uint32_t) number);
+
+        std::string rlp1;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const auto& z = zones[i];
+            rlp1.push_back ((char) std::clamp (z.root, 0, 127));
+            rlp1.push_back ((char) std::clamp (z.topKey, 0, 127));
+            rlp1.push_back (0);             // tune
+            rlp1.push_back (0);             // level
+            rlp1.push_back (64);            // pan: centre
+            rlp1.push_back (0);             // filter cutoff
+            std::string f = z.ksfFile;
+            f.resize (12, ' ');
+            rlp1 += f;
+        }
+        return korgChunk ("MSP1", msp1) + korgChunk ("MNO1", mno1) + korgChunk ("NAME", korgText (name, 24))
+             + korgChunk ("RLP1", rlp1) + korgChunk ("RLP3", std::string (6 * n, '\0')) + korgChunk ("RLP2", std::string (4 * n, '\0'));
     }
 }

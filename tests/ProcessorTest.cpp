@@ -107,6 +107,7 @@ int main()
     p.setText ("patch", "Soft Pad");
     p.setFlag ("mpc", true);
     p.setFlag ("digitakt", true);
+    p.setFlag ("kmp", true);
     p.setFlag ("program", true);
     p.setNumber ("bankMsb", 2);
     p.setNumber ("programNumber", 11);
@@ -223,6 +224,17 @@ int main()
     const auto mpc = dir.getChildFile ("MPC").getChildFile ("TestSynth Soft Pad");
     CHECK (mpc.getChildFile ("TestSynth Soft Pad.xpm").existsAsFile());
     CHECK (mpc.findChildFiles (juce::File::findFiles, false, "*.wav").size() == 4);
+
+    // Korg KMP/KSF: one KMP, a folder with the same name holding one KSF per note.
+    const auto kmpDir = dir.getChildFile ("Korg KMP");
+    const auto kmps = kmpDir.findChildFiles (juce::File::findFiles, false, "*.KMP");
+    CHECK (kmps.size() == 1);
+    if (kmps.size() == 1)
+        CHECK (kmpDir.getChildFile (kmps[0].getFileNameWithoutExtension()).findChildFiles (juce::File::findFiles, false, "*.KSF").size() == 2);
+    {
+        const auto keep = juce::SystemStats::getEnvironmentVariable ("CL0N3_KMP_OUT", {});
+        if (keep.isNotEmpty()) kmpDir.copyDirectoryTo (juce::File (keep));
+    }
     const auto dt = dir.getChildFile ("Digitakt").getChildFile ("TestSynth Soft Pad");
     auto dtw = dt.findChildFiles (juce::File::findFiles, false, "*.wav");
     CHECK (dtw.size() == 2);
